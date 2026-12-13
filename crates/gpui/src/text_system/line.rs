@@ -149,6 +149,7 @@ impl ShapedLine {
             align_width,
             &self.decoration_runs,
             &[],
+            &self.text,
             window,
             &mut paint_underline,
         )
@@ -175,6 +176,7 @@ impl ShapedLine {
             align_width,
             &self.decoration_runs,
             &[],
+            &self.text,
             window,
         )?;
 
@@ -403,6 +405,7 @@ impl LineLayout {
             align_width,
             decoration_runs,
             &[],
+            "",
             window,
             &mut |_, origin, width, style, window| window.paint_underline(origin, width, style),
         )
@@ -434,6 +437,7 @@ impl LineLayout {
             align_width,
             decoration_runs,
             &[],
+            "",
             window,
         )
     }
@@ -479,6 +483,7 @@ impl WrappedLine {
             align_width,
             &self.decoration_runs,
             &self.wrap_boundaries,
+            &self.text,
             window,
             &mut |_, origin, width, style, window| window.paint_underline(origin, width, style),
         )?;
@@ -512,6 +517,7 @@ impl WrappedLine {
             align_width,
             &self.decoration_runs,
             &self.wrap_boundaries,
+            &self.text,
             window,
         )?;
 
@@ -527,6 +533,7 @@ fn paint_line(
     align_width: Option<Pixels>,
     decoration_runs: &[DecorationRun],
     wrap_boundaries: &[WrapBoundary],
+    text: &str,
     window: &mut Window,
     paint_underline: &mut dyn FnMut(
         Range<usize>,
@@ -568,6 +575,7 @@ fn paint_line(
                 px(0.0),
                 &align,
                 layout,
+                text,
                 wraps.peek(),
             ),
             origin.y,
@@ -638,6 +646,7 @@ fn paint_line(
                         glyph.position.x,
                         &align,
                         layout,
+                        text,
                         wraps.peek(),
                     );
                     glyph_origin.y += line_height;
@@ -871,6 +880,7 @@ fn paint_line_background(
     align_width: Option<Pixels>,
     decoration_runs: &[DecorationRun],
     wrap_boundaries: &[WrapBoundary],
+    text: &str,
     window: &mut Window,
 ) -> Result<()> {
     window.paint_layer(|window| {
@@ -885,6 +895,7 @@ fn paint_line_background(
                 px(0.0),
                 &align,
                 layout,
+                text,
                 wraps.peek(),
             ),
             origin.y,
@@ -931,6 +942,7 @@ fn paint_line_background(
                         glyph.position.x,
                         &align,
                         layout,
+                        text,
                         wraps.peek(),
                     );
                     glyph_origin.y += line_height;
@@ -1010,16 +1022,52 @@ fn paint_line_background(
     })
 }
 
+/// The x where a soft-wrapped line's content ends, with trailing whitespace excluded.
+///
+/// A wrap boundary sits on the first glyph of the next line, after the space between
+/// the words, so the boundary's x includes that space's advance. CSS hangs trailing
+/// whitespace at a soft wrap, so alignment measures the content instead of the
+/// boundary. Glyphs are scanned in visual order so right-to-left runs work too.
+fn wrapped_content_end_x(layout: &LineLayout, text: &str, boundary: &WrapBoundary) -> Pixels {
+    let boundary_x = layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix]
+        .position
+        .x;
+    // Walk back over the whitespace that precedes the boundary in visual order,
+    // remembering where the run starts. Only that run is visited.
+    let mut content_end_x = None;
+    let mut reached_boundary = false;
+    'glyphs: for (run_ix, run) in layout.runs.iter().enumerate().rev() {
+        for (glyph_ix, glyph) in run.glyphs.iter().enumerate().rev() {
+            if !reached_boundary {
+                if run_ix == boundary.run_ix && glyph_ix == boundary.glyph_ix {
+                    reached_boundary = true;
+                }
+                continue;
+            }
+            let is_whitespace = text
+                .get(glyph.index..)
+                .and_then(|rest| rest.chars().next())
+                .is_some_and(char::is_whitespace);
+            if !is_whitespace {
+                break 'glyphs;
+            }
+            content_end_x = Some(glyph.position.x);
+        }
+    }
+    content_end_x.unwrap_or(boundary_x)
+}
+
 fn aligned_origin_x(
     origin: Point<Pixels>,
     align_width: Pixels,
     last_glyph_x: Pixels,
     align: &TextAlign,
     layout: &LineLayout,
+    text: &str,
     wrap_boundary: Option<&&WrapBoundary>,
 ) -> Pixels {
-    let end_of_line = if let Some(WrapBoundary { run_ix, glyph_ix }) = wrap_boundary {
-        layout.runs[*run_ix].glyphs[*glyph_ix].position.x
+    let end_of_line = if let Some(boundary) = wrap_boundary {
+        wrapped_content_end_x(layout, text, boundary)
     } else {
         layout.width
     };
@@ -1361,6 +1409,7 @@ mod tests {
                     Some(px(16.)),
                     &wrapped.decoration_runs,
                     &wrapped.wrap_boundaries,
+                    &wrapped.text,
                     window,
                     &mut |range, origin, width, style, window| {
                         strokes.push((range, origin, width, *style));
@@ -1382,6 +1431,68 @@ mod tests {
                     ]
                 );
                 assert_underline_primitives_eq(&window.next_frame.scene.underlines, &original);
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn test_wrapped_alignment_ignores_trailing_space(cx: &mut TestAppContext) {
+        test_underline_handler_at_scales(cx, |window, _cx| {
+            let style = UnderlineStyle {
+                thickness: px(1.),
+                color: Some(black()),
+                wavy: false,
+            };
+            let decoration = |len| DecorationRun {
+                len,
+                color: black(),
+                background_color: None,
+                underline: Some(style),
+                strikethrough: None,
+            };
+            // One decoration per wrapped line, so the handler reports each line's origin.
+            let line = underline_test_line(
+                "aa bb cc",
+                &[decoration(3), decoration(3), decoration(2)],
+                false,
+                window,
+            );
+            let wrapped = WrappedLine {
+                layout: Arc::new(WrappedLineLayout {
+                    unwrapped_layout: line.layout,
+                    wrap_boundaries: SmallVec::from_slice(&[
+                        WrapBoundary {
+                            run_ix: 0,
+                            glyph_ix: 3,
+                        },
+                        WrapBoundary {
+                            run_ix: 0,
+                            glyph_ix: 6,
+                        },
+                    ]),
+                    wrap_width: Some(px(80.)),
+                }),
+                text: line.text,
+                decoration_runs: line.decoration_runs.into_vec(),
+            };
+            // Every line holds two glyphs (16px) plus the trailing space (8px). The
+            // space hangs past the edge, so all three origins must agree.
+            for (align, expected_x) in [(TextAlign::Right, px(64.)), (TextAlign::Center, px(32.))] {
+                let mut origins = Vec::new();
+                paint_line(
+                    point(px(0.), px(0.)),
+                    &wrapped.unwrapped_layout,
+                    px(20.),
+                    align,
+                    Some(px(80.)),
+                    &wrapped.decoration_runs,
+                    &wrapped.wrap_boundaries,
+                    &wrapped.text,
+                    window,
+                    &mut |_, origin, _, _, _| origins.push(origin.x),
+                )
+                .unwrap();
+                assert_eq!(origins, [expected_x; 3], "{align:?}");
             }
         });
     }
@@ -1802,6 +1913,7 @@ mod tests {
                     None,
                     std::slice::from_ref(decoration),
                     &wraps,
+                    "",
                     window,
                     &mut |_, _, _, _, _| {},
                 )
