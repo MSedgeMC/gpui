@@ -473,12 +473,12 @@ impl WrappedLine {
 
         paint_line(
             origin,
-            &self.layout.unwrapped_layout,
+            self.layout.paint_layout(),
             line_height,
             align,
             align_width,
             &self.decoration_runs,
-            &self.wrap_boundaries,
+            self.layout.paint_boundaries(),
             window,
             &mut |_, origin, width, style, window| window.paint_underline(origin, width, style),
         )?;
@@ -506,12 +506,12 @@ impl WrappedLine {
         }
         paint_line_background(
             origin,
-            &self.layout.unwrapped_layout,
+            self.layout.paint_layout(),
             line_height,
             align,
             align_width,
             &self.decoration_runs,
-            &self.wrap_boundaries,
+            self.layout.paint_boundaries(),
             window,
         )?;
 
@@ -1342,6 +1342,8 @@ mod tests {
                             glyph_ix: 2,
                         }]),
                         wrap_width: Some(px(16.)),
+                        lines: SmallVec::from_vec(vec![0..2, 2..4]),
+                        display_layout: None,
                     }),
                     text: line.text,
                     decoration_runs: line.decoration_runs.into_vec(),
