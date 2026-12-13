@@ -282,15 +282,11 @@ impl LineLayout {
             }
         }
 
-        if self.len == 1 {
-            if x > self.width / 2. {
-                return 1;
-            } else {
-                return 0;
-            }
+        if x - prev_x <= self.width - x {
+            prev_index
+        } else {
+            self.len
         }
-
-        self.len
     }
 
     /// The x position of the character at the given index
@@ -1074,7 +1070,7 @@ impl AsCacheKeyRef for CacheKeyRef<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{GlyphId, NoopTextSystem, TextRun, TextSystem, WindowTextSystem, font};
+    use crate::{FontRun, GlyphId, NoopTextSystem, TextRun, TextSystem, WindowTextSystem, font};
 
     #[test]
     fn shape_line_shares_its_text_with_the_layout_cache() {
@@ -1432,5 +1428,40 @@ mod tests {
 
         let clamped = cache.layout_wrapped_line(text, px(14.), &runs, Some(px(50.)), Some(1));
         assert!(clamped.wrap_boundaries.is_empty());
+    }
+
+    #[test]
+    fn closest_index_for_x_prefers_the_nearest_boundary_inside_the_final_glyph() {
+        let text_system = NoopTextSystem::new();
+        for (text, left_quarter_index) in [
+            ("a", 0),
+            ("ab", 1),
+            ("abc", 2),
+            ("é", 0),
+            ("aé", 1),
+            ("😀", 0),
+        ] {
+            let line = text_system.layout_line(
+                text,
+                px(20.),
+                &[FontRun {
+                    font_id: FontId(0),
+                    len: text.len(),
+                }],
+            );
+            let last = line.runs.last().unwrap().glyphs.last().unwrap();
+            let left_quarter = last.position.x + (line.width - last.position.x) * 0.25;
+            assert_eq!(
+                line.closest_index_for_x(left_quarter),
+                left_quarter_index,
+                "{text:?} at {left_quarter:?}"
+            );
+            let right_quarter = last.position.x + (line.width - last.position.x) * 0.75;
+            assert_eq!(
+                line.closest_index_for_x(right_quarter),
+                text.len(),
+                "{text:?} at {right_quarter:?}"
+            );
+        }
     }
 }
