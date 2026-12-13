@@ -1068,6 +1068,12 @@ pub(crate) struct Frame {
     pub(crate) dispatch_tree: DispatchTree,
     pub(crate) scene: Scene,
     pub(crate) hitboxes: Vec<Hitbox>,
+    /// Hitboxes inserted while prepainting nested deferred draws, in paint
+    /// order. The ranges index `hitboxes`, whose order prepaint can't make
+    /// match paint order because a nested draw is only discovered while its
+    /// parent is prepainted.
+    deferred_hitbox_range: Range<usize>,
+    deferred_hitbox_order: Vec<Range<usize>>,
     pub(crate) window_control_hitboxes: Vec<(WindowControlArea, Hitbox)>,
     pub(crate) deferred_draws: Vec<DeferredDraw>,
     pub(crate) input_handlers: Vec<Option<PlatformInputHandler>>,
@@ -1126,6 +1132,8 @@ impl Frame {
             dispatch_tree,
             scene: Scene::default(),
             hitboxes: Vec::new(),
+            deferred_hitbox_range: 0..0,
+            deferred_hitbox_order: Vec::new(),
             window_control_hitboxes: Vec::new(),
             deferred_draws: Vec::new(),
             input_handlers: Vec::new(),
@@ -1158,6 +1166,8 @@ impl Frame {
         self.cursor_styles.clear();
         self.painted_images.clear();
         self.hitboxes.clear();
+        self.deferred_hitbox_range = 0..0;
+        self.deferred_hitbox_order.clear();
         self.window_control_hitboxes.clear();
         self.deferred_draws.clear();
         self.tab_stops.clear();
@@ -1192,9 +1202,21 @@ impl Frame {
     }
 
     pub(crate) fn hit_test(&self, position: Point<Pixels>) -> HitTest {
+        let range = &self.deferred_hitbox_range;
+        let deferred_hitboxes = self
+            .deferred_hitbox_order
+            .iter()
+            .rev()
+            .flat_map(|range| self.hitboxes[range.clone()].iter().rev());
+        let hitboxes = self.hitboxes[range.end..]
+            .iter()
+            .rev()
+            .chain(deferred_hitboxes)
+            .chain(self.hitboxes[..range.start].iter().rev());
+
         let mut set_hover_hitbox_count = false;
         let mut hit_test = HitTest::default();
-        for hitbox in self.hitboxes.iter().rev() {
+        for hitbox in hitboxes {
             let bounds = hitbox.bounds.intersect(&hitbox.content_mask.bounds);
             if bounds.contains(&position) {
                 hit_test.ids.push(hitbox.id);
@@ -4718,6 +4740,7 @@ impl Window {
         // slices on the next frame. Moving the draws out and re-appending them
         // shifts the indices of nested draws, causing reused subtrees to graft
         // the wrong deferred draws and panic in the dispatch tree.
+        let deferred_hitboxes_start = self.next_frame.hitboxes.len();
         let mut round_start = 0;
         let mut depth = 0;
         loop {
@@ -4786,6 +4809,31 @@ impl Window {
             self.element_id_stack.clear();
             self.text_style_stack.clear();
             round_start = round_end;
+        }
+
+        // Nested draws are prepainted a round at a time, so their hitboxes are
+        // inserted in discovery order rather than paint order: a low-priority
+        // draw nested in an earlier one lands after a higher-priority sibling.
+        // Hit testing walks hitboxes backwards, so record the ranges in the
+        // order the draws paint and let it walk them in that order instead.
+        let deferred_hitboxes_end = self.next_frame.hitboxes.len();
+        if depth > 1 && deferred_hitboxes_start < deferred_hitboxes_end {
+            let mut order = Vec::new();
+            for deferred_draw_ix in self.deferred_draw_traversal_order() {
+                let prepaint_range =
+                    &self.next_frame.deferred_draws[deferred_draw_ix].prepaint_range;
+                let hitbox_range =
+                    prepaint_range.start.hitboxes_index..prepaint_range.end.hitboxes_index;
+                if !hitbox_range.is_empty() {
+                    order.push(hitbox_range);
+                }
+            }
+            let covered: usize = order.iter().map(|range| range.len()).sum();
+            if covered == deferred_hitboxes_end - deferred_hitboxes_start {
+                self.next_frame.deferred_hitbox_range =
+                    deferred_hitboxes_start..deferred_hitboxes_end;
+                self.next_frame.deferred_hitbox_order = order;
+            }
         }
     }
 

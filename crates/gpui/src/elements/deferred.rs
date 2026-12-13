@@ -351,4 +351,55 @@ mod tests {
         cx.simulate_click(point(px(150.), px(50.)), Modifiers::none());
         assert_eq!(clicks.get(), 1, "the clipped area should not block clicks");
     }
+
+    #[gpui::test]
+    fn test_nested_deferred_hit_order_respects_priority(cx: &mut TestAppContext) {
+        struct View(Rc<Cell<usize>>);
+
+        impl Render for View {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let clicks = self.0.clone();
+                let target = div()
+                    .size(px(80.))
+                    .bg(crate::rgb(0xff0000))
+                    .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                        clicks.set(clicks.get() + 1)
+                    });
+                let popup = deferred(target).with_priority(1);
+                let backdrop = div()
+                    .absolute()
+                    .inset_0()
+                    .bg(crate::rgb(0x0000ff))
+                    .occlude();
+                div()
+                    .size_full()
+                    .child(deferred(div().child(popup)))
+                    .child(deferred(backdrop).with_priority(20))
+            }
+        }
+
+        let clicks = Rc::new(Cell::new(0));
+        let (_, cx) = cx.add_window_view(|_, _| View(clicks.clone()));
+        let target = point(px(40.), px(40.));
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let p = target.scale(window.scale_factor());
+            let colors: Vec<_> = window
+                .painted_quads()
+                .iter()
+                .filter(|q| q.bounds.intersect(&q.content_mask.bounds).contains(&p))
+                .filter_map(|q| q.background.as_solid())
+                .collect();
+            assert_eq!(
+                colors,
+                [
+                    crate::Hsla::from(crate::rgb(0xff0000)),
+                    crate::Hsla::from(crate::rgb(0x0000ff)),
+                ]
+            );
+        });
+
+        cx.simulate_click(target, Modifiers::none());
+        assert_eq!(clicks.get(), 0);
+    }
 }
