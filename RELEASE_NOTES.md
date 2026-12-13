@@ -86,6 +86,7 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Fixed
 
+- gpui_renderer_wgpu: Return a right-to-left line's glyphs in visual order, left to right, on Linux and the web, so wrapped right-to-left paragraphs stay inside their box. ([#474](https://github.com/zed-industries/gpui/issues/474))
 - gpui: A uniform list's underlying `ScrollHandle` now reports the row count, row bounds and visible indices, and can scroll to rows outside the viewport without laying them all out. ([#478](https://github.com/zed-industries/gpui/pull/478))
 - gpui: `UniformListScrollHandle::scroll_to_bottom` now scrolls vertically flipped lists to the bottom without overflowing the item index. ([#478](https://github.com/zed-industries/gpui/pull/478))
 - gpui: Uniform lists now reserve the requested number of rows below the target when scrolling with `ScrollStrategy::Bottom` and an offset, including when the target is already visible in that margin. ([#478](https://github.com/zed-industries/gpui/pull/478))

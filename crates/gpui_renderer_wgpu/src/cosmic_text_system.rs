@@ -1084,6 +1084,7 @@ impl CosmicTextSystemState {
             cosmic_text::Shaping::Advanced,
             4,
         );
+        let line_is_rtl = line.rtl;
         let mut layout_lines = Vec::with_capacity(1);
         line.layout_to_buffer(
             &mut self.scratch,
@@ -1097,7 +1098,7 @@ impl CosmicTextSystemState {
             cosmic_text::Hinting::Disabled,
         );
 
-        let Some(layout) = layout_lines.first() else {
+        let Some(mut layout) = layout_lines.pop() else {
             return LineLayout {
                 font_size,
                 width: Pixels::ZERO,
@@ -1107,6 +1108,26 @@ impl CosmicTextSystemState {
                 len: text.len(),
             };
         };
+
+        if line_is_rtl {
+            // cosmic-text lays a right-to-left line out from its right edge, so
+            // its glyphs come back in right-to-left order. GPUI's wrapping and
+            // painting expect visual order, left to right, as DirectWrite and
+            // Core Text return. Reverse the clusters, keeping each cluster's
+            // glyphs in order.
+            layout.glyphs.reverse();
+            let mut cluster_start = 0;
+            while cluster_start < layout.glyphs.len() {
+                let mut cluster_end = cluster_start + 1;
+                while cluster_end < layout.glyphs.len()
+                    && layout.glyphs[cluster_end].start == layout.glyphs[cluster_start].start
+                {
+                    cluster_end += 1;
+                }
+                layout.glyphs[cluster_start..cluster_end].reverse();
+                cluster_start = cluster_end;
+            }
+        }
 
         let missing_glyphs = self.missing_glyph_sink.as_ref().map(|_| {
             self.missing_glyphs(
@@ -1722,6 +1743,36 @@ mod tests {
             font_id,
         }];
         Ok(text_system.layout_line(text, gpui::px(14.0), &runs))
+    }
+
+    /// cosmic-text lays a right-to-left line out from its right edge, so it
+    /// returns the glyphs in right-to-left order. GPUI's wrapping and painting
+    /// expect visual order, left to right, like DirectWrite and Core Text
+    /// return.
+    #[test]
+    fn layout_line_returns_right_to_left_glyphs_in_visual_order() -> Result<()> {
+        let text_system = text_system()?;
+        let text = "\u{0647}\u{0630}\u{0627} \u{0646}\u{0635} \u{0639}\u{0631}\u{0628}\u{064a}";
+
+        let layout = layout_text(&text_system, text)?;
+        let mut clusters: Vec<(usize, gpui::Pixels)> = Vec::new();
+        for glyph in layout.runs.iter().flat_map(|run| &run.glyphs) {
+            if clusters
+                .last()
+                .is_none_or(|(start, _)| *start != glyph.index)
+            {
+                clusters.push((glyph.index, glyph.position.x));
+            }
+        }
+
+        assert!(clusters.len() > 1, "expected several clusters in {text:?}");
+        for pair in clusters.windows(2) {
+            assert!(
+                pair[0].1 <= pair[1].1,
+                "clusters of {text:?} should come back left to right, got {clusters:?}"
+            );
+        }
+        Ok(())
     }
 
     #[test]
