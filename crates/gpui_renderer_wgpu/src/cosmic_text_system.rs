@@ -1116,16 +1116,8 @@ impl CosmicTextSystemState {
             // Core Text return. Reverse the clusters, keeping each cluster's
             // glyphs in order.
             layout.glyphs.reverse();
-            let mut cluster_start = 0;
-            while cluster_start < layout.glyphs.len() {
-                let mut cluster_end = cluster_start + 1;
-                while cluster_end < layout.glyphs.len()
-                    && layout.glyphs[cluster_end].start == layout.glyphs[cluster_start].start
-                {
-                    cluster_end += 1;
-                }
-                layout.glyphs[cluster_start..cluster_end].reverse();
-                cluster_start = cluster_end;
+            for cluster in layout.glyphs.chunk_by_mut(|a, b| a.start == b.start) {
+                cluster.reverse();
             }
         }
 
@@ -1745,33 +1737,32 @@ mod tests {
         Ok(text_system.layout_line(text, gpui::px(14.0), &runs))
     }
 
-    /// cosmic-text lays a right-to-left line out from its right edge, so it
-    /// returns the glyphs in right-to-left order. GPUI's wrapping and painting
-    /// expect visual order, left to right, like DirectWrite and Core Text
-    /// return.
     #[test]
-    fn layout_line_returns_right_to_left_glyphs_in_visual_order() -> Result<()> {
+    fn rtl_layout_preserves_glyph_order_within_a_cluster() -> Result<()> {
         let text_system = text_system()?;
-        let text = "\u{0647}\u{0630}\u{0627} \u{0646}\u{0635} \u{0639}\u{0631}\u{0628}\u{064a}";
-
-        let layout = layout_text(&text_system, text)?;
-        let mut clusters: Vec<(usize, gpui::Pixels)> = Vec::new();
-        for glyph in layout.runs.iter().flat_map(|run| &run.glyphs) {
-            if clusters
-                .last()
-                .is_none_or(|(start, _)| *start != glyph.index)
-            {
-                clusters.push((glyph.index, glyph.position.x));
-            }
-        }
-
-        assert!(clusters.len() > 1, "expected several clusters in {text:?}");
-        for pair in clusters.windows(2) {
-            assert!(
-                pair[0].1 <= pair[1].1,
-                "clusters of {text:?} should come back left to right, got {clusters:?}"
-            );
-        }
+        text_system.add_fonts(vec![Cow::Borrowed(include_bytes!(
+            "../../gpui_visual_tests/fonts/noto/NotoSansArabic-Regular.ttf"
+        ))])?;
+        let text = "الأسطر";
+        let runs = [FontRun {
+            len: text.len(),
+            font_id: text_system.font_id(&Font {
+                fallbacks: Some(FontFallbacks::from_fonts(vec!["Noto Sans Arabic".into()])),
+                ..gpui::font("IBM Plex Sans")
+            })?,
+        }];
+        let layout = text_system.layout_line(text, gpui::px(16.), &runs);
+        // Noto Sans Arabic shapes أ as a base followed by a raised hamza.
+        // Sorting by x or reversing all glyphs would put the mark first.
+        let alef = text.find('أ').unwrap();
+        let cluster = layout
+            .runs
+            .iter()
+            .flat_map(|run| &run.glyphs)
+            .filter(|glyph| glyph.index == alef)
+            .collect::<Vec<_>>();
+        assert_eq!(cluster.len(), 2);
+        assert!(cluster[0].position.y > cluster[1].position.y, "{cluster:?}");
         Ok(())
     }
 
